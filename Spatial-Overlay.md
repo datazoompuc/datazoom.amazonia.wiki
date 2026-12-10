@@ -45,9 +45,9 @@ What `municipal_overlay()` does, in order:
 | 3 | Project | `st_transform()` | To IBGE's equal-area Albers projection (below). |
 | 4 | Repair geometries | `st_make_valid()` | After projecting, never before: a geometry repaired in degrees can come out of the projection invalid again, and the intersection stops with a `TopologyException`. This is what used to break SIGMINE. |
 | 5 | Measure the whole polygon | `st_area()` | `source_area_m2`, before any cut. |
-| 6 | Cut | `st_intersection()` | Cuts each polygon at the boundaries. Because polygons and municipalities are unique, each pair yields one row; a piece made of several parts stays as one multi-part geometry. |
+| 6 | Cut | `st_intersection()`, `st_collection_extract(..., "POLYGON")` | Cuts each polygon at the boundaries and extracts polygon components from any mixed `GEOMETRYCOLLECTION` produced by boundary touches. Because polygons and municipalities are unique, each pair yields one row; a piece made of several parts stays as one multi-part geometry. |
 | 7 | Measure the piece | `st_area()` | `intersection_area_m2`. |
-| 8 | Drop zero areas | — | Contact along a boundary only (a line or a point, zero area) creates no row. |
+| 8 | Drop zero areas and flag slivers | — | Contact along a boundary only (a line or a point, zero area) creates no row. Remaining pieces smaller than 1,000 m² or smaller than 0.1% of `source_area_m2` are flagged with `is_sliver = TRUE` (kept, not dropped). |
 | 9 | Return the unmatched | `rbind()` | Polygons that produced no piece come back in one row, with missing municipality fields and missing `intersection_area_m2`. |
 
 `municipal_fields_from_code()` does steps 2 to 4, attaches the municipality fields by code and measures the area of the row as `intersection_area_m2`. There is no step 6.
@@ -57,14 +57,14 @@ What `municipal_overlay()` does, in order:
 Every overlay and area uses the **equal-area Albers conic projection defined by IBGE**, the one IBGE itself uses to compute official territorial areas:
 
 ```
-+proj=aea +lat_0=-12 +lon_0=-54 +lat_1=-2 +lat_2=-22 +x_0=5000000 +y_0=10000000 +ellps=GRS80 +units=m +no_defs
++proj=aea +lat_0=-12 +lon_0=-54 +lat_1=-2 +lat_2=-22 +x_0=5000000 +y_0=10000000 +ellps=GRS80 +towgs84=0,0,0 +units=m +no_defs
 ```
 
 - **Why project:** the sources come in geographic coordinates (degrees). Areas and intersections need a plane in metres.
 - **Why an equal-area projection:** it preserves area across the whole country. UTM would need several zones, and IBGE's polyconic projection (EPSG:5880) does not preserve area. The package once used a variant of the polyconic by mistake: it inflated areas by up to 5% west of 70°W, with no visible error.
 - **Check:** on DEGRAD, the area measured in this projection differs from the geodesic area on the ellipsoid by less than 0.001%.
 - **Why a string and not an EPSG code:** the matching code (EPSG:10857, registered in 2025) is not recognized by PROJ versions still in use.
-- **Datum:** the string names no datum. The transformation is only exact if the source is already in SIRGAS 2000. A source in another datum must be taken to EPSG:4674 first (the case of DEGRAD from 2007 to 2014, in SAD69: the shift is 60 to 75 m).
+- **Datum:** `+towgs84=0,0,0` binds the SIRGAS 2000 / GRS80 datum so inputs in other datums (e.g. SAD69) are transformed automatically instead of shifting by 60 to 75 m.
 
 Treated geometries are returned in this projection.
 
@@ -114,6 +114,7 @@ The mesh is the same for the whole package, which includes `load_climate()` and 
 |---|---|---|
 | `source_area_m2` | `area_fonte_m2` | Area of the whole polygon, in m². Repeats on every row of the polygon; not additive across municipalities. |
 | `intersection_area_m2` | `area_intersecao_m2` | Area of the part of the polygon inside the municipality of that row, in m². Additive. |
+| `is_sliver` | `e_lasca` | `TRUE` when `intersection_area_m2 < 1000` or `< 0.001 * source_area_m2`; `NA` for unmatched rows or `municipal_fields_from_code()`. |
 | `municipality_code` | `cod_municipio` | 7-digit IBGE code. Missing if the polygon reaches no municipality. |
 
 Both areas are plain numbers (not `units` objects) and are always measured on the geometry. When the source declares an area of its own, it stays in a separate column, under the source's name, and is not mixed with the geometric measures.
@@ -159,12 +160,13 @@ The `area` column (a `units` object) is kept for compatibility and repeats `inte
 - **Output without geometry**, as it is a table by process–municipality.
 - The overlay only happens with `geo_level = "municipality"`. With `"state"`, the package returns the polygons with the source's own state, without any overlay.
 
-### PRODES polygons and IBAMA
+### IBAMA
 
-In progress.
-
-- **PRODES polygons** (`deforestation_polygons`): the source carries no municipality, so it follows the `municipal_overlay()` path, with `uuid` as the identifier. The current function still has its own copy of the overlay and returns the area in km².
-- **IBAMA** (embargoed areas): the source declares the municipality of each embargo (`COD_MUNICIPIO`). By rule 5, that is the reference municipality.
+- **Source:** `load_ibama(dataset = "embargoed_areas")` reads IBAMA's open-data CSV (`termo_de_embargo.csv`, `;`-delimited, UTF-8) instead of the offline shapefile archive. Polygons are stored as WKT in `GEOM_AREA_EMBARGADA` (EPSG:4674 / SIRGAS 2000). `collected_fines` and `distributed_fines` remain tabular.
+- **Geometry repair:** each WKT polygon is parsed (`sf::st_as_sfc`) and repaired (`sf::st_make_valid`) individually inside `tryCatch()`. Unrepairable geometries (such as unclosed `LinearRing`s) are treated as having no valid polygon so they do not abort the full load.
+- **Overlay and fallback:** valid polygons are crossed with the package's municipal mesh via `municipal_overlay()`, returning `source_area_m2`, `intersection_area_m2` and `is_sliver`. Terms without a valid polygon (or with no positive-area intersection) keep their source-declared `COD_MUNICIPIO` as fallback, with `NA` for the geometric area columns.
+- **Source code and divergence:** every row preserves the source-declared municipality in `code_muni_source` (`cod_municipio_fonte`) and flags discrepancies against the geometric `code_muni` in `muni_divergent` (`divergencia_municipio`).
+- **Note on PRODES:** vector PRODES polygons (`deforestation_polygons`) were removed from PR #388; `load_prodes()` remains raster-only via `dataset = "deforestation"`.
 
 ## Validation on real data
 

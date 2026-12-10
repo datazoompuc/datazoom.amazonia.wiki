@@ -166,7 +166,26 @@ The `area` column (a `units` object) is kept for compatibility and repeats `inte
 - **Geometry repair:** each WKT polygon is parsed (`sf::st_as_sfc`) and repaired (`sf::st_make_valid`) individually inside `tryCatch()`. Unrepairable geometries (such as unclosed `LinearRing`s) are treated as having no valid polygon so they do not abort the full load.
 - **Overlay and fallback:** valid polygons are crossed with the package's municipal mesh via `municipal_overlay()`, returning `source_area_m2`, `intersection_area_m2` and `is_sliver`. Terms without a valid polygon (or with no positive-area intersection) keep their source-declared `COD_MUNICIPIO` as fallback, with `NA` for the geometric area columns.
 - **Source code and divergence:** every row preserves the source-declared municipality in `code_muni_source` (`cod_municipio_fonte`) and flags discrepancies against the geometric `code_muni` in `muni_divergent` (`divergencia_municipio`).
-- **Note on PRODES:** vector PRODES polygons (`deforestation_polygons`) were removed from PR #388; `load_prodes()` remains raster-only via `dataset = "deforestation"`.
+
+### PRODES (raster)
+
+Vector PRODES polygons (`deforestation_polygons`) were removed from PR #388; `load_prodes()` remains raster-only (`deforestation`, `residual_deforestation`, `native_vegetation`, `hydrography`, `non_forest`, `clouds`). Unlike the vector sources, PRODES is already aggregated to municipalities via `terra`:
+
+- **How it works:** for each requested year/code, `load_prodes()` builds a binary mask (`dat == code`), coarsens the full-resolution GeoTIFF into `< 1 km²` cells with `terra::aggregate(fact = c(40, 20), fun = "mean")`, computes cell areas with `terra::cellSize(df, unit = "km")`, and sums weighted cell areas per municipality with `terra::extract(df * pixel_areas, terra::vect(munic), fun = sum, weights = TRUE, na.rm = TRUE)`. Because it uses `geo_municipalities.rds`, it automatically inherits the topology-preserving mesh.
+- **Reference year:** the PRODES `year` runs from **August of the previous year to July of the indicated year** (not the calendar year).
+
+| Aspect | `load_prodes()` (`terra::extract()`) | Vector sources (`municipal_overlay()`) |
+|---|---|---|
+| Unit of observation | Municipality × year (already aggregated) | Polygon × municipality pair |
+| Source format | GeoTIFF raster | Vector polygons (`.shp` / WKT) |
+| Spatial operator | `terra::extract(..., weights = TRUE)` | `sf::st_intersection()` + `st_collection_extract()` |
+| Area calculation | `terra::cellSize()` in `km²` (`units` object) | IBGE Albers `sf::st_area()` in `m²` (plain numeric) |
+| Boundary handling | Fractional pixel weights across borders | Exact geometric clip + `is_sliver` flag |
+| Geometry in output | Dropped | Optional / source-dependent |
+
+**Pros and cons of the PRODES raster path:**
+- **Pros:** returns a clean, additive municipality-year panel with no non-additive `source_area_m2` column; uses one pipeline for all 6 PRODES classes; automatically benefits from the overlap-free municipal mesh.
+- **Cons:** loses polygon-level identifiers (`uuid`) and event counts; coarsening (`fact = c(40, 20)`) introduces a small boundary approximation compared to native vector polygons; reports areas in `km²` (`units`) rather than plain `m²`; writes large temporary raster files to disk during full-resolution processing.
 
 ## Validation on real data
 

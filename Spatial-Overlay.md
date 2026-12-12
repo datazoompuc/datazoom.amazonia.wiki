@@ -144,6 +144,21 @@ Extraction runs in the **native CRS of each raster** (geographic WGS84/SIRGAS 20
 - **PRODES (`load_prodes()`):** filters `geo_municipalities.rds` to Legal Amazon (`legal_amazon == 1`) before `raster_municipal_extract()`. Coarsens binary masks with `terra::aggregate(fact = c(40, 20), fun = "mean")` before `terra::cellSize()`. Reference `year` runs from **August of the previous year to July of the indicated year**. Mapped annual increments differ from INPE's official PRODES rate (which adjusts for cloud cover; obscured deforestation appears in later years or in `residual_deforestation`).
 - **TerraClimate (`load_climate()`):** computes the download bounding box from `sf::st_bbox()` of the target mesh (+0.05° buffer) and extracts monthly weighted means without `aggregate()`.
 
+### Comparison with vector overlay (pros and cons)
+
+| Aspect | Raster (`terra::extract()`) | Vector (`municipal_overlay()`) |
+|---|---|---|
+| Unit of observation | Municipality × period (already aggregated) | Polygon × municipality pair |
+| Source format | GeoTIFF / NetCDF raster | Vector polygons (`.shp` / WKT) |
+| Spatial operator | `terra::extract(..., weights = TRUE)` | `sf::st_intersection()` + `st_collection_extract()` |
+| Area / value calculation | `terra::cellSize()` in `km²` (`units`) for PRODES; weighted mean for TerraClimate | IBGE Albers `sf::st_area()` in `m²` (plain numeric) |
+| Boundary handling | Fractional block/cell weights across borders | Exact geometric clip + `is_sliver` flag |
+| Geometry in output | Dropped (clean tabular panel) | Optional / source-dependent |
+
+**Pros and cons of keeping PRODES on the raster (`terra::extract()`) path:**
+- **Pros:** returns a clean, additive municipality–year panel with no non-additive `source_area_m2` column; uses one pipeline across all 6 PRODES classes; automatically benefits from the overlap-free municipal mesh.
+- **Cons:** loses polygon-level identifiers (`uuid`) and event counts; block coarsening (`fact = c(40, 20)`) introduces a boundary approximation (~1.2 × 0.6 km blocks) compared to native vector polygons; reports areas in `km²` (`units`) rather than plain `m²`; writes large temporary raster files to disk during full-resolution processing.
+
 ### Validation on real data
 
 - **PRODES:** municipal sums across Legal Amazon municipalities match the raster class totals up to boundary block-fraction approximations; filtering `legal_amazon == 1` before `extract()` eliminates edge artifacts outside the Legal Amazon.

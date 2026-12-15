@@ -3,7 +3,7 @@
 The package relates spatial environmental data to Brazilian municipalities through two distinct pipelines, depending on whether the source is vector or raster:
 
 - **Vector sources** (`IBAMA`, `DETER`, `DEGRAD`, `SIGMINE`): each source polygon is **clipped** at municipal boundaries (`sf::st_intersection()`), keeping one row per polygon–municipality pair with its identifier and measured area.
-- **Raster sources** (`PRODES`, `TerraClimate`): grid cells falling inside each municipality are **summarized** (zonal statistics via `terra::extract(..., weights = TRUE)`), returning a municipality × period panel.
+- **Raster sources** (`PRODES`, `TerraClimate`): grid cells falling inside each municipality are **summarized** (zonal statistics via `terra::extract(..., exact = TRUE)`), returning a municipality × period panel.
 
 ---
 
@@ -14,8 +14,8 @@ The package relates spatial environmental data to Brazilian municipalities throu
 1. **One row per polygon–municipality pair.** If a polygon crosses three municipalities, it yields three rows.
 2. **Two geometric area columns, plain numbers in m² (IBGE Albers):** `source_area_m2` (`area_fonte_m2`) for the whole polygon, repeated on every row (not additive across municipalities); `intersection_area_m2` (`area_intersecao_m2`) for the part inside that row's municipality (additive).
 3. **No apportionment of source attributes.** Declared areas or production figures stay in their own column, repeated whole on every row.
-4. **No silent drops.** A polygon that reaches no municipality is kept once with missing municipality fields and missing `intersection_area_m2`.
-5. **One geography for every source.** Every polygon is cut against `geo_municipalities.rds` via `municipal_overlay()`, including polygons whose source declares a municipality. The declared municipality is kept apart, in `code_muni_source` (`cod_municipio_fonte`), and `muni_divergent` marks the rows where it differs from the one found with the mesh. It never replaces it.
+4. **No silent drops.** A polygon that reaches no municipality is kept once with missing municipality fields and missing `intersection_area_m2`. Exception: `load_ibama()` fills the municipality of such a polygon with the one IBAMA declares (`muni_method = "declared"`; see Source-specific notes).
+5. **One geography for every source.** Every polygon is cut against `geo_municipalities.rds` via `municipal_overlay()`, including polygons whose source declares a municipality. The declared municipality is kept apart, in `code_muni_source` (`cod_municipio_fonte`), and `muni_divergent` marks the rows where it differs from the one found with the mesh. It never replaces it, except in `load_ibama()` when the mesh finds no municipality, and then `muni_method` says so and `muni_divergent` is `NA`.
 6. **Slivers are flagged, not dropped.** `is_sliver` marks pieces too small to count as an occurrence in a municipality.
 
 ### Architecture
@@ -64,7 +64,7 @@ The functions in `R/municipal_overlay.R` work with internal IBGE/`geobr`-style c
 | `source_area_m2` | `source_area_m2` | `area_fonte_m2` | All | Area of the whole polygon, in m² (not additive across municipalities). |
 | `intersection_area_m2` | `intersection_area_m2` | `area_intersecao_m2` | All | Area of the piece inside the row's municipality, in m² (additive). |
 | `is_sliver` | `is_sliver` | `e_lasca` | `load_deter()`, `load_degrad()`, `load_sigmine()`, `load_ibama()` | `TRUE` when `intersection_area_m2 < 1000` or `< 0.001 * source_area_m2`; `NA` for unmatched rows. |
-| `muni_divergent` | `muni_divergent` | `divergencia_municipio` | `load_deter()`, `load_ibama()` | `TRUE` when the overlay municipality differs from the source-declared municipality; `NA` when either is missing. |
+| `muni_divergent` | `muni_divergent` | `divergencia_municipio` | `load_deter()`, `load_ibama()` | `TRUE` when the overlay municipality differs from the source-declared municipality; `NA` when either is missing, and in `load_ibama()` when the municipality is the declared one (`muni_method = "declared"`). |
 
 ### Source-specific notes
 
@@ -79,7 +79,7 @@ The functions in `R/municipal_overlay.R` work with internal IBGE/`geobr`-style c
 - **DETER:** `deter_amz` and `deter_cerrado` are published already cut by INPE's own municipal boundaries: each source row is the part of an alert inside one municipality, with its IBGE code in `GEOCODIBGE`, and nothing links the parts of one alert (no `UUID` or `AREATOTKM`). The source polygon is therefore that part: `source_area_m2` is its area, and cutting it with the package's mesh splits it only where INPE's boundaries and the mesh disagree. `alert_id` is the source `FID`, unique per row but shaped like `10000_hist` or `9_curr` (a partition of INPE's database), so it may change when INPE moves an alert to its historical partition. `deter_pantanal` and `deter_non_forest` publish whole alerts with a `UUID`, used as `alert_id`, and declare no municipality.
 - **DEGRAD:** Annual shapefiles (2007–2016), harmonized per year to SIRGAS 2000 (EPSG:4674) before binding and overlay: 2007–2009 carry no CRS and are assigned an assumed SAD69 geographic CRS (`+proj=longlat +ellps=aust_SA +towgs84=-66.8700,4.3700,-38.5200,0.0,0.0,0.0,0.0 +no_defs`) before transformation to SIRGAS 2000; 2010–2014 embed SAD69 (EPSG:4618) and are likewise transformed to SIRGAS 2000; 2015–2016 are already in SIRGAS 2000.
 - **SIGMINE:** Polygons of the same `PROCESSO` are unioned before `municipal_overlay()`; `geo_level = "state"` returns source attributes without overlay.
-- **IBAMA (`embargoed_areas`):** Reads IBAMA's open-data CSV (`termo_de_embargo.csv`, `;`-delimited, UTF-8). Across 117,609 rows, 51.5% (60,517) have WKT polygons (`GEOM_AREA_EMBARGADA`, EPSG:4674), repaired individually inside `tryCatch()`. Of the 57,092 rows without WKT, 66.1% (37,735) have valid `NUM_LONGITUDE_TAD`/`NUM_LATITUDE_TAD` coordinates and are matched via point-in-polygon (`st_within`) before falling back to `COD_MUNICIPIO`. Every row records `muni_method` (`intersection` / `point` / `declared`), `code_muni_source`, and `muni_divergent`. `collected_fines` and `distributed_fines` remain tabular.
+- **IBAMA (`embargoed_areas`):** Reads IBAMA's open-data CSV (`termo_de_embargo.csv`, `;`-delimited, UTF-8). Across 117,609 rows, 51.5% (60,517) have WKT polygons (`GEOM_AREA_EMBARGADA`, EPSG:4674), repaired individually inside `tryCatch()`. Of the 57,092 rows without WKT, 66.1% (37,735) have valid `NUM_LONGITUDE_TAD`/`NUM_LATITUDE_TAD` coordinates and are matched via point-in-polygon (`st_within`) before falling back to `COD_MUNICIPIO`. Every row records `muni_method` (`intersection` / `point` / `declared`), `code_muni_source`, and `muni_divergent`. Rows with `muni_method = "declared"` take their municipality from `COD_MUNICIPIO`, including polygons that reach no municipality of the mesh (a deviation from rules 4 and 5); their `muni_divergent` is `NA`, since the declared code would only be compared with itself. `collected_fines` and `distributed_fines` remain tabular.
 
 ### Validation on real data
 
@@ -124,42 +124,44 @@ Almost all of the divergent area is in pieces that are not slivers: for these ro
 ### Rules
 
 1. **One row per municipality × period.** Output is a tabular panel (no repeated geometry).
-2. **Fractional cell weights.** Cells cut by a municipal boundary contribute proportionally to the fraction of cell area inside each municipality (`weights = TRUE`).
-3. **Aggregation matches variable type.** Extensive variables (area) are summed; intensive variables (temperature, precipitation) use weighted means.
+2. **Fractional cell weights.** A cell cut by a municipal boundary counts in each municipality by the exact fraction of the cell inside it (`exact = TRUE`). The fractions of a cell add up to 1 across municipalities, so a sum is conserved. In longitude/latitude the weight is a fraction of the cell, not an area: cells are not weighted by their size, which varies by under 1% across the latitudes one municipality spans.
+3. **Aggregation matches variable type.** Extensive variables (area) are summed: `sum(value × fraction)`. Intensive variables, per-area quantities such as temperature or precipitation in mm, use weighted means: `sum(value × fraction) / sum(fraction)` over non-missing cells. All 14 TerraClimate variables are intensive (temperatures, depths in mm, W/m², kPa, the PDSI index); for `max_temperature` / `min_temperature` the result is the mean of the cells' monthly maxima/minima, not the extreme over the municipality.
 4. **No missing border municipalities.** Download bounding boxes are derived from `sf::st_bbox()` of the target mesh.
 
 ### Architecture
 
 Shared raster extraction helpers live in `R/raster_overlay.R`:
 
-- `raster_municipal_extract(raster, municipalities, fun = c("sum", "mean"), weights = TRUE, na.rm = TRUE)`: transforms `municipalities` to `terra::crs(raster)`, runs `terra::extract(..., weights = TRUE)`, and joins values back to `municipalities` explicitly by `ID`.
-- `raster_cell_shares(raster, municipalities)`: runs `terra::extract(..., cells = TRUE, exact = TRUE)` and returns `code_muni`, `cell_id`, and `cell_share`.
+- `raster_municipal_extract(raster, municipalities, fun = c("sum", "mean"), na.rm = TRUE)`: transforms `municipalities` to `terra::crs(raster)`, runs `terra::extract(..., exact = TRUE)`, and joins values back to `municipalities` explicitly by `ID`.
+- `raster_cell_shares(raster, municipalities)`: runs `terra::extract(..., cells = TRUE, exact = TRUE)` and returns `code_muni`, `cell_id`, `cell_share` and the cell values. It uses the same exact fractions as `raster_municipal_extract()`, so a weighted mean rebuilt from `cell_share` reproduces the treated value. (`terra`'s `weights = TRUE` only approximates the fraction and was dropped for this reason.)
 
 ### Step by step
 
 1. Load `geo_municipalities.rds` and filter to the target region (e.g., Legal Amazon).
 2. Derive the download bounding box from `sf::st_bbox()` (when applicable, as in `load_climate()`).
-3. Build class masks / aggregate blocks if required (`PRODES` only).
-4. Compute cell areas (`terra::cellSize(..., unit = "km")` for `PRODES`) or extract directly (`TerraClimate`).
+3. Build class masks / aggregate blocks if required (`PRODES` only): each block holds the **count** of marked pixels (`terra::aggregate(fun = "sum", na.rm = TRUE)`).
+4. Compute areas (`PRODES`: count × area of one pixel, `terra::cellSize(..., unit = "km") / (40 × 20)`) or extract directly (`TerraClimate`).
 5. Run `raster_municipal_extract()` (`fun = "sum"` for `PRODES`, `fun = "mean"` for `TerraClimate`) and join by `ID`.
 
 ### Projection
 
-Extraction runs in the **native CRS of each raster** (geographic WGS84/SIRGAS 2000), transforming `municipalities` to match `terra::crs(raster)`. For `PRODES`, cell areas are computed on the ellipsoid in `km²` via `terra::cellSize(df, unit = "km")`.
+Extraction runs in the **native CRS of each raster**, transforming `municipalities` to match `terra::crs(raster)`: geographic SIRGAS 2000 (EPSG:4674, 0.0002689° pixels) for `PRODES`, geographic WGS84 for `TerraClimate`. For `PRODES`, cell areas are computed on the ellipsoid in `km²` via `terra::cellSize(df, unit = "km")`.
 
 ### Standard columns
 
-- **PRODES:** `code_muni`, `name_muni`, `year`, and `<dataset>_km2` (as a `units` object in `km²`, unlike the plain-numeric `m²` vector standard).
-- **TerraClimate:** `municipality_code` (`cod_municipio`), `municipality` (`municipio`), `date`, and `<dataset>` in native units; `raw_data = TRUE` returns `code_muni`, `cell_id`, and `cell_share`.
+Both raster loaders name the municipality columns like the vector ones: `municipality_code`, `municipality`, `state_code`, `state`, `state_name`, `region_code`, `region_name` (`cod_municipio`, `municipio`, `cod_uf`, `uf`, `nome_uf`, `cod_regiao`, `nome_regiao` with `language = "pt"`).
+
+- **PRODES:** the columns above, `municipality_area_km2` (`area_municipio_km2`), `year` (`ano`), and `<dataset>_km2` (as a `units` object in `km²`, unlike the plain-numeric `m²` vector standard).
+- **TerraClimate:** the columns above, `date`, and `<dataset>` in native units. `raw_data = TRUE` returns one row per municipality × cell, with `cell_id`, `cell_share` (`id_celula`, `fracao_celula`) and one column per month (e.g. `precipitation_2020_01`).
 
 ### Source-specific notes
 
 | Source | Resolution | Variable type | Aggregation | Boundary rule | Output unit |
 |---|---|---|---|---|---|
-| PRODES | 30 m (aggregated to ~1.2 × 0.6 km blocks) | Area (extensive) | Sum | Block fraction (`weights = TRUE`) | `km²` (`units`) |
-| TerraClimate | 1/24° (~4.6 km) | Mean (intensive) | Weighted mean | Cell fraction (`weights = TRUE`) | Native variable unit |
+| PRODES | 30 m (aggregated to ~1.2 × 0.6 km blocks) | Area (extensive) | Sum | Exact block fraction (`exact = TRUE`) | `km²` (`units`) |
+| TerraClimate | 1/24° (~4.6 km) | Mean (intensive) | Weighted mean | Exact cell fraction (`exact = TRUE`) | Native variable unit |
 
-- **PRODES (`load_prodes()`):** filters `geo_municipalities.rds` to Legal Amazon (`legal_amazon == 1`) before `raster_municipal_extract()`. Coarsens binary masks with `terra::aggregate(fact = c(40, 20), fun = "mean")` before `terra::cellSize()`. Reference `year` runs from **August of the previous year to July of the indicated year**. Mapped annual increments differ from INPE's official PRODES rate (which adjusts for cloud cover; obscured deforestation appears in later years or in `residual_deforestation`).
+- **PRODES (`load_prodes()`):** filters `geo_municipalities.rds` to Legal Amazon (`legal_amazon == 1`) before `raster_municipal_extract()`. Coarsens binary masks with `terra::aggregate(fact = c(40, 20), fun = "sum", na.rm = TRUE)` (40 rows × 20 columns): each block holds the number of marked pixels, and its area is that count times the area of one pixel. An earlier version averaged the block (`fun = "mean"` without `na.rm`), which made every block touching the edge of the Legal Amazon, where the raster is `NA`, `NA` as well, and dropped 0.3%–0.9% of the deforested area in border windows of Maranhão, Acre and Rondônia. Reference `year` runs from **August of the previous year to July of the indicated year**. Mapped annual increments differ from INPE's official PRODES rate (which adjusts for cloud cover; obscured deforestation appears in later years or in `residual_deforestation`).
 - **TerraClimate (`load_climate()`):** computes the download bounding box from `sf::st_bbox()` of the target mesh (+0.05° buffer) and extracts monthly weighted means without `aggregate()`.
 
 ### Comparison with vector overlay (pros and cons)
@@ -168,7 +170,7 @@ Extraction runs in the **native CRS of each raster** (geographic WGS84/SIRGAS 20
 |---|---|---|
 | Unit of observation | Municipality × period (already aggregated) | Polygon × municipality pair |
 | Source format | GeoTIFF / NetCDF raster | Vector polygons (`.shp` / WKT) |
-| Spatial operator | `terra::extract(..., weights = TRUE)` | `sf::st_intersection()` + `st_collection_extract()` |
+| Spatial operator | `terra::extract(..., exact = TRUE)` | `sf::st_intersection()` + `st_collection_extract()` |
 | Area / value calculation | `terra::cellSize()` in `km²` (`units`) for PRODES; weighted mean for TerraClimate | IBGE Albers `sf::st_area()` in `m²` (plain numeric) |
 | Boundary handling | Fractional block/cell weights across borders | Exact geometric clip + `is_sliver` flag |
 | Geometry in output | Dropped (clean tabular panel) | Optional / source-dependent |
@@ -179,12 +181,15 @@ Extraction runs in the **native CRS of each raster** (geographic WGS84/SIRGAS 20
 
 ### Validation on real data
 
-- **PRODES:** municipal sums across Legal Amazon municipalities match the raster class totals up to boundary block-fraction approximations; filtering `legal_amazon == 1` before `extract()` eliminates edge artifacts outside the Legal Amazon.
-- **TerraClimate:** `cell_share` sums to `1` per cell across interior municipalities (and `< 1` along coastlines and international borders).
+Run on 2026-12-15 with the adopted mesh.
+
+- **PRODES** (2020 deforestation, raster `v20260408`): the raster total is 10,499.02 km²; the sum over the 772 Legal Amazon municipalities is 10,498.55 km² (99.996%), every municipality with a value. The 0.47 km² left out lies where the mesh's simplified outer edge does not cover the raster. The earlier block average (`fun = "mean"` without `na.rm`) gave 10,495.99 km² (−0.03% over the whole Legal Amazon, 0.3%–0.9% in border windows).
+- **TerraClimate** (2020 precipitation, `legal_amazon_only = TRUE`): 9,264 rows (772 municipalities × 12 months), none missing. The weighted mean rebuilt from `raw_data = TRUE` (5,067,900 rows) matches the treated value to 3 × 10⁻¹² mm (checked on the long form; the output is now wide, one column per month). Of 374,222 cells, 98.4% have `cell_share` adding up to 1 (within 10⁻⁴) across municipalities, none adds up to more than 1, and 5,908 add up to less than 0.999: cells on the edge of the Legal Amazon, the coast and the international border.
 
 ### Known limitations
 
-- **PRODES block aggregation:** `terra::aggregate(fact = c(40, 20))` groups 30 m pixels into ~1.2 × 0.6 km blocks before `extract()`, assuming uniform deforestation within boundary blocks.
+- **PRODES block aggregation:** `terra::aggregate(fact = c(40, 20))` groups 30 m pixels into ~1.2 × 0.6 km blocks before `extract()`, assuming uniform deforestation within blocks cut by a municipal boundary. The Legal Amazon total is unaffected; only the split between neighbouring municipalities is approximate.
+- **Cell weights in longitude/latitude:** weights are fractions of a cell, not areas (see rule 2).
 - **PRODES units:** output is `km²` (`units`) rather than plain `m²`.
 - **TerraClimate resolution:** ~4.6 km cells exceed the area of the smallest Brazilian municipalities, which receive fractional cell weights.
 
